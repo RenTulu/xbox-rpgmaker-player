@@ -64,12 +64,14 @@ jobs:
         run: |
           set -o pipefail
           cd src
-          # Ruby's MJIT header step writes a temp .h file and #includes it by path.
-          # MSYS hands it "/tmp/...", which the MinGW compiler can't open.
-          # Use a normal Windows-style temp dir instead.
-          export TMPDIR="$(cygpath -m "${RUNNER_TEMP:-$PWD}")/rubytmp"
-          mkdir -p "$TMPDIR"
-          export TMP="$TMPDIR" TEMP="$TMPDIR"
+          # Ruby's MJIT header script writes a temp .h file and a temp .c file that
+          # #includes it by absolute path. MSYS gives that path as "/d/..." or "/tmp/...",
+          # which the MinGW compiler can't open. Put both temp files in the current
+          # directory instead, so the include resolves next to the .c file.
+          RB=subprojects/ruby-3_1_3/tool/transform_mjit_header.rb
+          sed -i "s/Tempfile.open(\['', '\.h'\], mode: File::BINARY)/Tempfile.open(['', '.h'], '.', mode: File::BINARY)/; s/Tempfile.open(\['', '\.c'\], mode: File::BINARY)/Tempfile.open(['', '.c'], '.', mode: File::BINARY)/" "$RB"
+          echo "== patched Tempfile lines ==" | tee ../logs/ruby-patch.txt
+          grep -n "Tempfile" "$RB" | tee -a ../logs/ruby-patch.txt
           meson compile -C build --ninja-args=-k0 2>&1 | tee ../logs/compile.log
           date | tee -a ../logs/timing.txt
 
