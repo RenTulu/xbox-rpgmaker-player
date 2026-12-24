@@ -64,7 +64,13 @@ jobs:
         run: |
           set -o pipefail
           cd src
-          meson compile -C build 2>&1 | tee ../logs/compile.log
+          # Ruby's MJIT header step writes a temp .h file and #includes it by path.
+          # MSYS hands it "/tmp/...", which the MinGW compiler can't open.
+          # Use a normal Windows-style temp dir instead.
+          export TMPDIR="$(cygpath -m "${RUNNER_TEMP:-$PWD}")/rubytmp"
+          mkdir -p "$TMPDIR"
+          export TMP="$TMPDIR" TEMP="$TMPDIR"
+          meson compile -C build --ninja-args=-k0 2>&1 | tee ../logs/compile.log
           date | tee -a ../logs/timing.txt
 
       - name: Collect build output
