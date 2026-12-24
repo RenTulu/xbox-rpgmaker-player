@@ -65,13 +65,9 @@ jobs:
           meson configure build > ../logs/meson-options.txt 2>&1 || true
           grep -n -i -E "angle|vulkan|d3d11|opengl" ../logs/meson-options.txt | head -80 | tee ../logs/meson-options-angle.txt
           # Xbox has no Vulkan, and ANGLE's Vulkan backend is what fails to link here.
-          # We don't know the exact option name, so try likely spellings and keep what exists.
-          for o in angle:vulkan angle:enable_vulkan angle:vulkan_backend angle:angle_enable_vulkan; do
-            if grep -qE "^ *${o}[ ]" ../logs/meson-options.txt; then
-              echo "found option $o, disabling" | tee -a ../logs/meson-options-angle.txt
-              meson configure build "-D${o}=disabled" || meson configure build "-D${o}=false" || true
-            fi
-          done
+          # The options dump showed the real names: angle_vulkan and angle_direct3d11.
+          meson configure build -Dangle_vulkan=disabled -Dangle_direct3d11=enabled 2>&1 | tee -a ../logs/meson-options-angle.txt
+          meson configure build 2>&1 | grep -E "^ *angle(_[a-z0-9]+)? " | tee -a ../logs/meson-options-angle.txt
 
       - name: Compile (builds all dependencies, then mkxp-z)
         id: compile
