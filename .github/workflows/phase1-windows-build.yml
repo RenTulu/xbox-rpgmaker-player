@@ -57,6 +57,22 @@ jobs:
           meson setup build --buildtype=release -Dstrip=true 2>&1 | tee ../logs/meson-setup.log
           date | tee -a ../logs/timing.txt
 
+      - name: Dump options and try to turn off ANGLE's Vulkan backend
+        if: steps.setup.outcome == 'success'
+        continue-on-error: true
+        run: |
+          cd src
+          meson configure build > ../logs/meson-options.txt 2>&1 || true
+          grep -n -i -E "angle|vulkan|d3d11|opengl" ../logs/meson-options.txt | head -80 | tee ../logs/meson-options-angle.txt
+          # Xbox has no Vulkan, and ANGLE's Vulkan backend is what fails to link here.
+          # We don't know the exact option name, so try likely spellings and keep what exists.
+          for o in angle:vulkan angle:enable_vulkan angle:vulkan_backend angle:angle_enable_vulkan; do
+            if grep -qE "^ *${o}[ ]" ../logs/meson-options.txt; then
+              echo "found option $o, disabling" | tee -a ../logs/meson-options-angle.txt
+              meson configure build "-D${o}=disabled" || meson configure build "-D${o}=false" || true
+            fi
+          done
+
       - name: Compile (builds all dependencies, then mkxp-z)
         id: compile
         if: steps.setup.outcome == 'success'
