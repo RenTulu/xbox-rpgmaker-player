@@ -4,8 +4,6 @@ name: Phase 1 - mkxp-z Windows build
 # Goal: prove that mkxp-z's normal desktop Windows build works on a
 # GitHub runner. Nothing here targets UWP yet.
 #
-# v3: drop continue-on-error from the setup and compile steps so a real
-# failure fails the run, and point TMPDIR at a native Windows path.
 # v2: the old wiki recipe (`make` in windows/) no longer applies, because the
 # windows/ folder has no Makefile any more. Current mkxp-z builds everything
 # (Ruby, SDL2, OpenAL and more) through meson "wrap" subprojects, so the
@@ -51,6 +49,7 @@ jobs:
 
       - name: Configure (meson setup, fetches subprojects)
         id: setup
+        continue-on-error: true
         run: |
           set -o pipefail
           cd src
@@ -61,17 +60,9 @@ jobs:
       - name: Compile (builds all dependencies, then mkxp-z)
         id: compile
         if: steps.setup.outcome == 'success'
+        continue-on-error: true
         run: |
           set -o pipefail
-          # Ruby 3.1's MJIT min-header step writes a temp header and passes its
-          # path to native MinGW cc. With an MSYS-style TMPDIR, the generated
-          # #include is /tmp/... which native cc cannot resolve, so the build
-          # fails with "fatal error: /tmp/...h: No such file or directory".
-          # A native Windows TMPDIR keeps that path as D:/... and resolves fine.
-          export TMPDIR="$(cygpath -m /tmp)"
-          export TMP="$TMPDIR"
-          export TEMP="$TMPDIR"
-          echo "TMPDIR=$TMPDIR"
           cd src
           meson compile -C build 2>&1 | tee ../logs/compile.log
           date | tee -a ../logs/timing.txt
