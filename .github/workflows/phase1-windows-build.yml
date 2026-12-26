@@ -49,7 +49,6 @@ jobs:
 
       - name: Configure (meson setup, fetches subprojects)
         id: setup
-        continue-on-error: true
         run: |
           set -o pipefail
           cd src
@@ -66,13 +65,19 @@ jobs:
           grep -n -i -E "angle|vulkan|d3d11|opengl" ../logs/meson-options.txt | head -80 | tee ../logs/meson-options-angle.txt
           # Xbox has no Vulkan, and ANGLE's Vulkan backend is what fails to link here.
           # The options dump showed the real names: angle_vulkan and angle_direct3d11.
-          meson configure build -Dangle_vulkan=disabled -Dangle_direct3d11=enabled 2>&1 | tee -a ../logs/meson-options-angle.txt
-          meson configure build 2>&1 | grep -E "^ *angle(_[a-z0-9]+)? " | tee -a ../logs/meson-options-angle.txt
+          # mkxp-z already builds ANGLE with opengl disabled. Turning vulkan off as well
+          # makes ANGLE's have_x11 true on Windows (x11 defaults to auto, and both
+          # "not have_opengl" and "not have_vulkan" then pass), so Display.cpp is built
+          # with -DANGLE_USE_X11. src/common/linux/window_system.cpp is only compiled
+          # on non-Windows, which leaves GetWindowSystemFromEnvironment and
+          # ChoosePreferredWindowSystem undefined at the final link. Disable ANGLE's
+          # X11 feature so those symbols are never referenced.
+          meson configure build -Dangle_vulkan=disabled -Dangle_direct3d11=enabled -Dangle:x11=disabled 2>&1 | tee -a ../logs/meson-options-angle.txt
+          meson configure build 2>&1 | grep -E "^ *(angle(_[a-z0-9]+)?|angle:x11) " | tee -a ../logs/meson-options-angle.txt
 
       - name: Compile (builds all dependencies, then mkxp-z)
         id: compile
         if: steps.setup.outcome == 'success'
-        continue-on-error: true
         run: |
           set -o pipefail
           cd src
