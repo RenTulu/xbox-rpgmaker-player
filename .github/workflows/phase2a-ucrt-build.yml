@@ -1,0 +1,158 @@
+name: Phase 2a - mkxp-z UCRT build
+
+# Phase 2a of the mkxp-z -> Xbox (UWP) port.
+# Phase 1 proved the normal build works, but that exe imports msvcrt.dll,
+# MinGW's old C runtime. UWP apps are expected to use the Universal CRT
+# (UCRT) instead. This workflow repeats the Phase 1 build inside MSYS2's
+# UCRT64 environment, which targets the Universal CRT, then lists the DLLs
+# the finished exe imports so we can see whether msvcrt.dll is gone.
+#
+# Same fixes as Phase 1: bison and friends installed, Ruby's MJIT temp-file
+# patch, ANGLE's Vulkan backend off and Direct3D 11 on.
+#
+# Run it from the Actions tab (workflow_dispatch). It takes roughly 25-30
+# minutes. Download the "phase2a-logs" artifact when it finishes, or check the
+# run's Summary page for the import report.
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 330
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - name: Set up MSYS2 (UCRT64) and build tools
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            git ruby vim base-devel patch bison flex make diffutils
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-meson
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-autotools
+            mingw-w64-ucrt-x86_64-gcc
+
+      - name: Clone mkxp-z
+        run: |
+          mkdir -p logs out
+          git clone --depth 1 https://github.com/mkxp-z/mkxp-z.git src
+          cd src
+          git submodule update --init --depth 1 || echo "submodule step skipped or failed"
+          git rev-parse HEAD | tee ../logs/commit.txt
+
+      - name: Configure (meson setup, fetches subprojects)
+        id: setup
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cd src
+          date | tee -a ../logs/timing.txt
+          meson setup build --buildtype=release -Dstrip=true 2>&1 | tee ../logs/meson-setup.log
+          date | tee -a ../logs/timing.txt
+
+      - name: Turn off ANGLE's Vulkan backend, keep Direct3D 11
+        if: steps.setup.outcome == 'success'
+        continue-on-error: true
+        run: |
+          cd src
+          # Xbox has no Vulkan, and ANGLE's Vulkan backend failed to link in Phase 1.
+          meson configure build -Dangle_vulkan=disabled -Dangle_direct3d11=enabled 2>&1 | tee ../logs/meson-angle.log
+
+      - name: Compile (builds all dependencies, then mkxp-z)
+        id: compile
+        if: steps.setup.outcome == 'success'
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cd src
+          # Ruby's MJIT header script writes a temp .h file and a temp .c file that
+          # #includes it by absolute path. MSYS gives that path as "/d/..." or "/tmp/...",
+          # which the MinGW compiler can't open. Put both temp files in the current
+          # directory instead, so the include resolves next to the .c file.
+          RB=subprojects/ruby-3_1_3/tool/transform_mjit_header.rb
+          sed -i "s/Tempfile.open(\['', '\.h'\], mode: File::BINARY)/Tempfile.open(['', '.h'], '.', mode: File::BINARY)/; s/Tempfile.open(\['', '\.c'\], mode: File::BINARY)/Tempfile.open(['', '.c'], '.', mode: File::BINARY)/" "$RB"
+          echo "== patched Tempfile lines ==" | tee ../logs/ruby-patch.txt
+          grep -n "Tempfile" "$RB" | tee -a ../logs/ruby-patch.txt
+          meson compile -C build --ninja-args=-k0 2>&1 | tee ../logs/compile.log
+          date | tee -a ../logs/timing.txt
+
+      - name: Collect build output
+        if: always()
+        continue-on-error: true
+        run: |
+          cp src/build/meson-logs/meson-log.txt logs/meson-log.txt 2>/dev/null || true
+          cd src/build 2>/dev/null || exit 0
+          find . -maxdepth 2 \( -name 'mkxp-z*.exe' -o -name '*.dll' \) -exec cp {} ../../out/ \; || true
+          ls -la ../../out | tee ../../logs/out-list.txt
+
+      - name: Check which C runtime and DLLs the exe imports
+        if: always()
+        continue-on-error: true
+        run: |
+          exe=$(ls out/mkxp-z*.exe 2>/dev/null | head -1)
+          if [ -z "$exe" ]; then
+            echo "No mkxp-z exe was built, so there is nothing to inspect." | tee logs/imports-summary.txt
+            exit 0
+          fi
+          objdump -p "$exe" > logs/pe-full.txt
+          grep "DLL Name" logs/pe-full.txt | awk '{print tolower($3)}' | sort | uniq -c | sort -rn > logs/imports-dlls.txt
+          {
+            echo "exe: $exe ($(stat -c %s "$exe") bytes)"
+            echo "== imported DLLs (count, name) =="
+            cat logs/imports-dlls.txt
+            echo "== C runtime check =="
+            if grep -qi "msvcrt.dll" logs/imports-dlls.txt; then
+              echo "STILL imports msvcrt.dll"
+            else
+              echo "No msvcrt.dll import"
+            fi
+            grep -i -E "ucrtbase|api-ms-win-crt" logs/imports-dlls.txt || echo "No UCRT imports found"
+          } 2>&1 | tee logs/imports-summary.txt
+
+      - name: Record versions and disk use
+        if: always()
+        continue-on-error: true
+        run: |
+          {
+            echo "== tool versions =="
+            gcc --version | head -1
+            gcc -dumpmachine
+            meson --version
+            ninja --version
+            echo "== disk =="
+            df -h . | tail -2
+          } 2>&1 | tee logs/env.txt
+
+      - name: Write run summary
+        if: always()
+        shell: pwsh
+        run: |
+          "## Phase 2a result" | Out-File $env:GITHUB_STEP_SUMMARY
+          "- Configure (meson setup): ${{ steps.setup.outcome }}" | Out-File $env:GITHUB_STEP_SUMMARY -Append
+          "- Compile (meson compile): ${{ steps.compile.outcome }}" | Out-File $env:GITHUB_STEP_SUMMARY -Append
+          "" | Out-File $env:GITHUB_STEP_SUMMARY -Append
+          '```' | Out-File $env:GITHUB_STEP_SUMMARY -Append
+          if (Test-Path logs/imports-summary.txt) { Get-Content logs/imports-summary.txt | Out-File $env:GITHUB_STEP_SUMMARY -Append }
+          '```' | Out-File $env:GITHUB_STEP_SUMMARY -Append
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: phase2a-logs
+          path: logs/
+
+      - name: Upload built files
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: phase2a-build
+          path: out/
+          if-no-files-found: ignore
